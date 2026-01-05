@@ -11,7 +11,7 @@ From the paper:
 > "LSM-VEC stores vector data **separately** from the graph index. All vectors are placed in a **contiguous on-disk array, sorted by their corresponding ID**. This layout allows **constant-time retrieval via offset computation**, avoiding redundant data storage."
 
 This means:
-1. **Graph edges** → Stored in LSM-tree (SlateDB)
+1. **Graph edges** → Stored in LSM-tree (RocksDB)
 2. **Vector data** → Separate contiguous file with O(1) access
 
 Since all vectors have the same dimension `d`, accessing vector with ID `i`:
@@ -40,13 +40,13 @@ offset = i * d * sizeof(f32)
           ▼                                    ▼
 ┌──────────────────────┐          ┌──────────────────────────────┐
 │  Upper Layers (1+)   │          │      Layer 0 (Disk)          │
-│  In-Memory Graph     │          │   Graph edges via SlateDB    │
+│  In-Memory Graph     │          │   Graph edges via RocksDB    │
 │  (<1% of nodes)      │          │   Key: node_id → neighbors   │
 └──────────────────────┘          └──────────────────────────────┘
                                               │
                                               ▼
                                ┌──────────────────────────────────┐
-                               │         SlateDB (LSM-Tree)       │
+                               │         RocksDB (LSM-Tree)       │
                                │  - Graph edges as KV pairs       │
                                │  - Node metadata                 │
                                │  - Index metadata                │
@@ -507,15 +507,15 @@ impl SimHashSampler {
 
 ---
 
-## Phase 5: Graph Storage (SlateDB)
+## Phase 5: Graph Storage (RocksDB)
 
-Only graph edges and metadata in SlateDB, NOT vectors.
+Only graph edges and metadata in RocksDB, NOT vectors.
 
 ### File: `src/graph_store.rs`
 
 ```rust
-use bytes::{Bytes, BytesMut, BufMut, Buf};
-use slatedb::Db;
+use bytes::{Buf, BufMut, BytesMut};
+use rocksdb::DB;
 use std::sync::Arc;
 
 use crate::types::{NodeId, NodeMetadata, LayerId};
@@ -527,13 +527,13 @@ mod prefix {
     pub const INDEX: u8 = b'i';     // Index metadata
 }
 
-/// Graph storage in SlateDB (edges only, no vectors)
+/// Graph storage in RocksDB (edges only, no vectors)
 pub struct GraphStore {
-    db: Arc<Db>,
+    db: Arc<DB>,
 }
 
 impl GraphStore {
-    pub fn new(db: Arc<Db>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         Self { db }
     }
 
@@ -769,7 +769,7 @@ pub struct HnswIndex {
     /// Vector file (separate from LSM, O(1) access)
     vectors: Arc<VectorFile>,
 
-    /// Graph store (SlateDB, edges only)
+    /// Graph store (RocksDB, edges only)
     graph_store: Arc<GraphStore>,
 
     /// In-memory upper layers
@@ -1140,7 +1140,7 @@ use thiserror::Error;
 #[derive(Error, Debug)]
 pub enum LsmVecError {
     #[error("Storage error: {0}")]
-    Storage(#[from] slatedb::SlateDBError),
+    Storage(#[from] rocksdb::Error),
 
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
@@ -1182,7 +1182,7 @@ mod vector_file;
 pub use error::LsmVecError;
 pub use types::{DistanceMetric, LsmVecConfig, NodeId, SearchResult};
 
-use slatedb::Db;
+use rocksdb::DB;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -1200,11 +1200,11 @@ pub struct LsmVecDb {
 impl LsmVecDb {
     /// Open LSM-VEC database
     ///
-    /// - `db`: SlateDB instance for graph edges
+    /// - `db`: RocksDB instance for graph edges
     /// - `vector_path`: Path to vector file (separate from LSM)
     /// - `config`: Index configuration
     pub async fn open(
-        db: Arc<Db>,
+        db: Arc<DB>,
         vector_path: &Path,
         config: LsmVecConfig,
     ) -> Result<Self, LsmVecError> {
@@ -1257,7 +1257,7 @@ lsm-vec/
     ├── distance.rs      # Distance functions
     ├── vector_file.rs   # Contiguous vector file (O(1) access)
     ├── simhash.rs       # SimHash sampler
-    ├── graph_store.rs   # SlateDB graph edges
+    ├── graph_store.rs   # RocksDB graph edges
     ├── upper_graph.rs   # In-memory upper layers
     └── index.rs         # HNSW index
 ```
@@ -1282,7 +1282,7 @@ lsm-vec/
 - [ ] Candidate filtering
 
 ### Milestone 4: Graph Storage
-- [ ] `graph_store.rs` - SlateDB wrapper for edges
+- [ ] `graph_store.rs` - RocksDB wrapper for edges
 - [ ] `upper_graph.rs` - In-memory upper layers
 
 ### Milestone 5: HNSW Index
@@ -1303,19 +1303,19 @@ lsm-vec/
 ## Key Design Decisions
 
 1. **Vectors separate from LSM**: Per paper, O(1) access via offset
-2. **Graph edges in SlateDB**: Efficient for updates, compaction
+2. **Graph edges in RocksDB**: Efficient for updates, compaction
 3. **Upper layers in memory**: <1% of nodes, fast navigation
 4. **SimHash filtering**: Reduces I/O during layer 0 search
-5. **No custom caching**: SlateDB handles caching
+5. **No custom caching**: RocksDB handles caching
 
 ---
 
-## Future: Vector Type in SlateDB
+## Future: Vector Type in RocksDB
 
-For better integration, could add a `VectorStore` type to SlateDB that:
+For better integration, could add a `VectorStore` type to RocksDB that:
 - Manages contiguous vector files alongside SSTs
 - Participates in compaction (reordering)
 - Handles object storage for vectors
-- Integrates with SlateDB's caching
+- Integrates with RocksDB's caching
 
 This would be a separate effort after the basic LSM-VEC works.

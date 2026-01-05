@@ -5,7 +5,7 @@
 //!
 //! Key features:
 //! - HNSW (Hierarchical Navigable Small World) graph for fast approximate search
-//! - LSM-tree storage for graph edges via SlateDB
+//! - LSM-tree storage for graph edges via RocksDB
 //! - Separate contiguous vector file for O(1) vector access
 //! - SimHash-based pruning for improved performance
 //!
@@ -13,12 +13,15 @@
 //!
 //! ```no_run
 //! use lsm_vec::{LsmVecConfig, LsmVecDb};
-//! use slatedb::Db;
+//! use rocksdb::{DB, Options};
 //! use std::sync::Arc;
+//! use std::path::Path;
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-//! // Create SlateDB instance
-//! let db = Arc::new(Db::builder("test", object_store).build().await?);
+//! // Create RocksDB instance
+//! let mut opts = Options::default();
+//! opts.create_if_missing(true);
+//! let db = Arc::new(DB::open(&opts, "test_db")?);
 //!
 //! // Configure LSM-VEC
 //! let config = LsmVecConfig::new(128) // 128-dimensional vectors
@@ -26,14 +29,15 @@
 //!     .with_ef_search(100);
 //!
 //! // Open LSM-VEC database
-//! let vec_db = LsmVecDb::open(db, &vector_path, config).await?;
+//! let vector_path = Path::new("vectors.bin");
+//! let vec_db = LsmVecDb::open(db, vector_path, config).await?;
 //!
 //! // Insert vectors
-//! let vector = vec![0.1, 0.2, 0.3]; // ... 128 dimensions
+//! let vector = vec![0.1; 128]; // 128 dimensions
 //! let id = vec_db.insert(vector).await?;
 //!
 //! // Search for similar vectors
-//! let query = vec![0.15, 0.25, 0.35]; // ... 128 dimensions
+//! let query = vec![0.15; 128]; // 128 dimensions
 //! let results = vec_db.search(&query, 10).await?;
 //! # Ok(())
 //! # }
@@ -51,7 +55,7 @@ mod vector_file;
 use std::path::Path;
 use std::sync::Arc;
 
-use slatedb::Db;
+use rocksdb::DB;
 
 use crate::graph_store::GraphStore;
 use crate::index::HnswIndex;
@@ -78,7 +82,7 @@ impl LsmVecDb {
     /// Open LSM-VEC database
     ///
     /// # Arguments
-    /// - `db`: SlateDB instance for graph edges
+    /// - `db`: RocksDB instance for graph edges
     /// - `vector_path`: Path to vector file (separate from LSM)
     /// - `config`: Index configuration
     ///
@@ -90,7 +94,7 @@ impl LsmVecDb {
     /// - Vector file cannot be opened or created
     /// - Configuration is invalid
     /// - Database initialization fails
-    pub async fn open(db: Arc<Db>, vector_path: &Path, config: LsmVecConfig) -> Result<Self> {
+    pub async fn open(db: Arc<DB>, vector_path: &Path, config: LsmVecConfig) -> Result<Self> {
         let vectors = Arc::new(VectorFile::open(vector_path, config.dimension)?);
         let graph_store = Arc::new(GraphStore::new(db));
         let index = HnswIndex::new(vectors.clone(), graph_store, config).await?;

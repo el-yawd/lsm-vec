@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use lsm_vec::{LsmVecConfig, LsmVecDb};
-use object_store::local::LocalFileSystem;
 use rand::{Rng, rng};
-use slatedb::Db;
+use rocksdb::{DB, Options};
 use tempfile::tempdir;
 
 #[tokio::main]
@@ -12,7 +11,7 @@ async fn main() {
 
     for _ in 0..3 {
         // Run many iterations
-        let (db, dir) = create_test_db().await;
+        let (db, dir) = create_test_db();
         let vector_path = dir.path().join("vectors.bin");
         let config = LsmVecConfig::new(8);
         let vec_db = LsmVecDb::open(db, &vector_path, config).await.unwrap();
@@ -29,10 +28,11 @@ async fn main() {
     }
 }
 
-async fn create_test_db() -> (Arc<Db>, tempfile::TempDir) {
+fn create_test_db() -> (Arc<DB>, tempfile::TempDir) {
     let dir = tempdir().unwrap();
-    let object_store: Arc<dyn object_store::ObjectStore> =
-        Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
-    let db = Db::builder("test", object_store).build().await.unwrap();
+    let db_path = dir.path().join("rocksdb");
+    let mut opts = Options::default();
+    opts.create_if_missing(true);
+    let db = DB::open(&opts, &db_path).unwrap();
     (Arc::new(db), dir)
 }

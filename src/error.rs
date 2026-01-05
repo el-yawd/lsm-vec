@@ -5,9 +5,9 @@ use thiserror::Error;
 /// LSM-VEC error type
 #[derive(Error, Debug)]
 pub enum LsmVecError {
-    /// Storage error from SlateDB
+    /// Storage error from RocksDB
     #[error("Storage error: {0}")]
-    Storage(#[from] slatedb::Error),
+    Storage(#[from] rocksdb::Error),
 
     /// IO error
     #[error("IO error: {0}")]

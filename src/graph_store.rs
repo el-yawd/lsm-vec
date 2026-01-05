@@ -1,16 +1,16 @@
-//! Graph storage in SlateDB (edges only, no vectors)
+//! Graph storage in RocksDB (edges only, no vectors)
 //!
 //! Per the LSM-VEC paper, graph edges are stored in the LSM-tree while vectors
 //! are stored separately. This module handles the graph edge storage.
 
-use bytes::{Buf, BufMut, Bytes, BytesMut};
-use slatedb::Db;
+use bytes::{Buf, BufMut, BytesMut};
+use rocksdb::DB;
 use std::sync::Arc;
 
 use crate::error::Result;
 use crate::types::{LayerId, NodeId, NodeMetadata};
 
-/// Key prefixes for different data types in SlateDB
+/// Key prefixes for different data types in RocksDB
 mod prefix {
     /// Graph edges (layer 0): e{node_id} -> [neighbor_ids]
     pub const EDGE: u8 = b'e';
@@ -20,59 +20,59 @@ mod prefix {
     pub const INDEX: u8 = b'i';
 }
 
-/// Graph storage backed by SlateDB
+/// Graph storage backed by RocksDB
 ///
 /// Stores graph edges and metadata, but NOT vector data.
 pub struct GraphStore {
-    db: Arc<Db>,
+    db: Arc<DB>,
 }
 
 impl GraphStore {
     /// Create a new graph store
-    pub fn new(db: Arc<Db>) -> Self {
+    pub fn new(db: Arc<DB>) -> Self {
         Self { db }
     }
 
     // ========== Key Encoding ==========
 
-    fn edge_key(id: NodeId) -> Bytes {
+    fn edge_key(id: NodeId) -> Vec<u8> {
         let mut key = BytesMut::with_capacity(9);
         key.put_u8(prefix::EDGE);
         key.put_u64(id);
-        key.freeze()
+        key.to_vec()
     }
 
-    fn meta_key(id: NodeId) -> Bytes {
+    fn meta_key(id: NodeId) -> Vec<u8> {
         let mut key = BytesMut::with_capacity(9);
         key.put_u8(prefix::META);
         key.put_u64(id);
-        key.freeze()
+        key.to_vec()
     }
 
-    fn index_key(name: &str) -> Bytes {
+    fn index_key(name: &str) -> Vec<u8> {
         let mut key = BytesMut::with_capacity(1 + name.len());
         key.put_u8(prefix::INDEX);
         key.put_slice(name.as_bytes());
-        key.freeze()
+        key.to_vec()
     }
 
     // ========== Edge Operations (Layer 0) ==========
 
     /// Store neighbors for a node (layer 0 graph edges)
-    pub async fn put_neighbors(&self, id: NodeId, neighbors: &[NodeId]) -> Result<()> {
+    pub fn put_neighbors(&self, id: NodeId, neighbors: &[NodeId]) -> Result<()> {
         let key = Self::edge_key(id);
         let mut buf = BytesMut::with_capacity(neighbors.len() * 8);
         for &n in neighbors {
             buf.put_u64(n);
         }
-        self.db.put(&key, &buf.freeze()).await?;
+        self.db.put(&key, &buf)?;
         Ok(())
     }
 
     /// Get neighbors for a node (layer 0 graph edges)
-    pub async fn get_neighbors(&self, id: NodeId) -> Result<Option<Vec<NodeId>>> {
+    pub fn get_neighbors(&self, id: NodeId) -> Result<Option<Vec<NodeId>>> {
         let key = Self::edge_key(id);
-        match self.db.get(&key).await? {
+        match self.db.get(&key)? {
             Some(bytes) => {
                 let mut buf = &bytes[..];
                 let mut neighbors = Vec::with_capacity(bytes.len() / 8);
@@ -86,28 +86,28 @@ impl GraphStore {
     }
 
     /// Delete neighbors for a node
-    pub async fn delete_neighbors(&self, id: NodeId) -> Result<()> {
+    pub fn delete_neighbors(&self, id: NodeId) -> Result<()> {
         let key = Self::edge_key(id);
-        self.db.delete(&key).await?;
+        self.db.delete(&key)?;
         Ok(())
     }
 
     // ========== Node Metadata ==========
 
     /// Store node metadata
-    pub async fn put_metadata(&self, meta: &NodeMetadata) -> Result<()> {
+    pub fn put_metadata(&self, meta: &NodeMetadata) -> Result<()> {
         let key = Self::meta_key(meta.id);
         let mut buf = BytesMut::with_capacity(9);
         buf.put_u64(meta.id);
         buf.put_u8(meta.max_layer);
-        self.db.put(&key, &buf.freeze()).await?;
+        self.db.put(&key, &buf)?;
         Ok(())
     }
 
     /// Get node metadata
-    pub async fn get_metadata(&self, id: NodeId) -> Result<Option<NodeMetadata>> {
+    pub fn get_metadata(&self, id: NodeId) -> Result<Option<NodeMetadata>> {
         let key = Self::meta_key(id);
-        match self.db.get(&key).await? {
+        match self.db.get(&key)? {
             Some(bytes) => {
                 let mut buf = &bytes[..];
                 Ok(Some(NodeMetadata {
@@ -120,28 +120,28 @@ impl GraphStore {
     }
 
     /// Delete node metadata
-    pub async fn delete_metadata(&self, id: NodeId) -> Result<()> {
+    pub fn delete_metadata(&self, id: NodeId) -> Result<()> {
         let key = Self::meta_key(id);
-        self.db.delete(&key).await?;
+        self.db.delete(&key)?;
         Ok(())
     }
 
     // ========== Index Metadata ==========
 
     /// Store entry point (the starting node for searches)
-    pub async fn put_entry_point(&self, id: NodeId, layer: LayerId) -> Result<()> {
+    pub fn put_entry_point(&self, id: NodeId, layer: LayerId) -> Result<()> {
         let key = Self::index_key("entry_point");
         let mut buf = BytesMut::with_capacity(9);
         buf.put_u64(id);
         buf.put_u8(layer);
-        self.db.put(&key, &buf.freeze()).await?;
+        self.db.put(&key, &buf)?;
         Ok(())
     }
 
     /// Get entry point
-    pub async fn get_entry_point(&self) -> Result<Option<(NodeId, LayerId)>> {
+    pub fn get_entry_point(&self) -> Result<Option<(NodeId, LayerId)>> {
         let key = Self::index_key("entry_point");
-        match self.db.get(&key).await? {
+        match self.db.get(&key)? {
             Some(bytes) => {
                 let mut buf = &bytes[..];
                 Ok(Some((buf.get_u64(), buf.get_u8())))
@@ -151,9 +151,9 @@ impl GraphStore {
     }
 
     /// Delete entry point
-    pub async fn delete_entry_point(&self) -> Result<()> {
+    pub fn delete_entry_point(&self) -> Result<()> {
         let key = Self::index_key("entry_point");
-        self.db.delete(&key).await?;
+        self.db.delete(&key)?;
         Ok(())
     }
 }

@@ -44,11 +44,7 @@ impl SimHashSampler {
 
         // Generate m random projection vectors from N(0, I_d)
         let projections: Vec<Vec<f32>> = (0..num_bits)
-            .map(|_| {
-                (0..dimension)
-                    .map(|_| normal.sample(&mut rng))
-                    .collect()
-            })
+            .map(|_| (0..dimension).map(|_| normal.sample(&mut rng)).collect())
             .collect();
 
         Self {
@@ -63,11 +59,7 @@ impl SimHashSampler {
     ///
     /// Hash(x) = [sgn(x·a_1), sgn(x·a_2), ..., sgn(x·a_m)]
     pub fn compute_hash(&self, vector: &[f32]) -> BitVec {
-        debug_assert_eq!(
-            vector.len(),
-            self.dimension,
-            "Vector dimension mismatch"
-        );
+        debug_assert_eq!(vector.len(), self.dimension, "Vector dimension mismatch");
 
         let mut hash = BitVec::with_capacity(self.num_bits);
 
@@ -190,7 +182,10 @@ mod tests {
 
         let collisions = SimHashSampler::collision_count(&h1, &h2);
         // Similar vectors should have high collision count
-        assert!(collisions > 32, "Expected high collision count for similar vectors");
+        assert!(
+            collisions > 32,
+            "Expected high collision count for similar vectors"
+        );
     }
 
     #[test]

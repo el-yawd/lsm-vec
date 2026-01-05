@@ -3,7 +3,7 @@
 //! This module implements the core HNSW (Hierarchical Navigable Small World) index
 //! with the LSM-VEC architecture:
 //! - Upper layers (1+) in memory
-//! - Layer 0 edges on disk via SlateDB
+//! - Layer 0 edges on disk via RocksDB
 //! - Vector data in separate contiguous file
 //! - SimHash-based probabilistic sampling during search
 
@@ -46,7 +46,7 @@ pub struct HnswIndex {
     /// Vector file storage (separate from LSM, O(1) access)
     vectors: Arc<VectorFile>,
 
-    /// Graph edge storage (SlateDB, layer 0 only)
+    /// Graph edge storage (RocksDB, layer 0 only)
     graph_store: Arc<GraphStore>,
 
     /// In-memory upper layers (layer >= 1)
@@ -77,7 +77,7 @@ impl HnswIndex {
         };
 
         // Load entry point from persistent storage
-        if let Some((id, layer)) = index.graph_store.get_entry_point().await? {
+        if let Some((id, layer)) = index.graph_store.get_entry_point()? {
             index.upper_graph.set_entry_point(id, layer);
         }
 
@@ -103,13 +103,12 @@ impl HnswIndex {
     }
 
     /// Get neighbors at a specific layer
-    async fn get_neighbors(&self, id: NodeId, layer: LayerId) -> Result<Vec<NodeId>> {
+    fn get_neighbors(&self, id: NodeId, layer: LayerId) -> Result<Vec<NodeId>> {
         if layer == 0 {
             // Layer 0 is on disk
             Ok(self
                 .graph_store
-                .get_neighbors(id)
-                .await?
+                .get_neighbors(id)?
                 .unwrap_or_default())
         } else {
             // Upper layers are in memory
@@ -121,14 +120,14 @@ impl HnswIndex {
     }
 
     /// Set neighbors at a specific layer
-    async fn set_neighbors(
+    fn set_neighbors(
         &self,
         id: NodeId,
         layer: LayerId,
         neighbors: Vec<NodeId>,
     ) -> Result<()> {
         if layer == 0 {
-            self.graph_store.put_neighbors(id, &neighbors).await?;
+            self.graph_store.put_neighbors(id, &neighbors)?;
         } else {
             self.upper_graph.set_neighbors(id, layer, neighbors);
         }
@@ -197,7 +196,7 @@ impl HnswIndex {
             }
 
             // Get neighbors
-            let mut neighbors = self.get_neighbors(current.id, layer).await?;
+            let mut neighbors = self.get_neighbors(current.id, layer)?;
 
             // Apply SimHash filtering for layer 0 (per LSM-VEC paper)
             if layer == 0 {
@@ -309,8 +308,7 @@ impl HnswIndex {
             .put_metadata(&NodeMetadata {
                 id,
                 max_layer: node_layer,
-            })
-            .await?;
+            })?;
 
         // 5. Get current entry point
         let entry_point = self.upper_graph.get_entry_point();
@@ -350,12 +348,12 @@ impl HnswIndex {
                 let neighbors = self.select_neighbors(&vector, results, max_neighbors)?;
 
                 // Set edges for new node
-                self.set_neighbors(id, layer, neighbors.clone()).await?;
+                self.set_neighbors(id, layer, neighbors.clone())?;
 
                 let mut buf = vec![0u8; self.vectors.vector_byte_size as usize];
                 // Update neighbors' edge lists (bidirectional)
                 for &neighbor in &neighbors {
-                    let mut neighbor_edges = self.get_neighbors(neighbor, layer).await?;
+                    let mut neighbor_edges = self.get_neighbors(neighbor, layer)?;
                     neighbor_edges.push(id);
 
                     // Prune if exceeds max_neighbors
@@ -367,7 +365,7 @@ impl HnswIndex {
                         neighbor_edges =
                             self.prune_neighbors(&neighbor_vec, neighbor_edges, max_neighbors)?;
                     }
-                    self.set_neighbors(neighbor, layer, neighbor_edges).await?;
+                    self.set_neighbors(neighbor, layer, neighbor_edges)?;
                 }
 
                 // Use selected neighbors as entry points for next layer
@@ -377,12 +375,12 @@ impl HnswIndex {
             // Update entry point if new node has higher layer
             if node_layer > max_layer {
                 self.upper_graph.set_entry_point(id, node_layer);
-                self.graph_store.put_entry_point(id, node_layer).await?;
+                self.graph_store.put_entry_point(id, node_layer)?;
             }
         } else {
             // First node - set as entry point
             self.upper_graph.set_entry_point(id, node_layer);
-            self.graph_store.put_entry_point(id, node_layer).await?;
+            self.graph_store.put_entry_point(id, node_layer)?;
         }
 
         Ok(id)
@@ -475,24 +473,24 @@ impl HnswIndex {
     /// This implements Algorithm 2 from the LSM-VEC paper.
     pub async fn delete(&self, id: NodeId) -> Result<()> {
         // Get node metadata
-        let meta = match self.graph_store.get_metadata(id).await? {
+        let meta = match self.graph_store.get_metadata(id)? {
             Some(m) => m,
             None => return Ok(()), // Node doesn't exist
         };
 
         // Get layer 0 neighbors first (needed for entry point update)
-        let layer0_neighbors = self.get_neighbors(id, 0).await?;
+        let layer0_neighbors = self.get_neighbors(id, 0)?;
 
         let mut buf = vec![0u8; self.vectors.vector_byte_size as usize];
         let mut buf2 = vec![0u8; self.vectors.vector_byte_size as usize];
         // For each layer, remove edges and reconnect neighbors
         for layer in 0..=meta.max_layer {
             // Get neighbors of deleted node
-            let neighbors = self.get_neighbors(id, layer).await?;
+            let neighbors = self.get_neighbors(id, layer)?;
 
             // For each neighbor, remove edge to deleted node and reconnect
             for &neighbor in &neighbors {
-                let mut neighbor_edges = self.get_neighbors(neighbor, layer).await?;
+                let mut neighbor_edges = self.get_neighbors(neighbor, layer)?;
                 neighbor_edges.retain(|&n| n != id);
 
                 // Collect candidates for reconnection (neighbors of neighbors)
@@ -542,12 +540,12 @@ impl HnswIndex {
                     .take(max_neighbors)
                     .map(|c| c.id)
                     .collect();
-                self.set_neighbors(neighbor, layer, new_edges).await?;
+                self.set_neighbors(neighbor, layer, new_edges)?;
             }
 
             // Delete edges for the deleted node
             if layer == 0 {
-                self.graph_store.delete_neighbors(id).await?;
+                self.graph_store.delete_neighbors(id)?;
             }
         }
 
@@ -558,7 +556,7 @@ impl HnswIndex {
         self.sampler.remove_hash(id);
 
         // Delete metadata
-        self.graph_store.delete_metadata(id).await?;
+        self.graph_store.delete_metadata(id)?;
 
         // Note: Vector data in file is NOT deleted (would create holes)
         // This is a design decision - compaction would need to handle this
@@ -572,7 +570,7 @@ impl HnswIndex {
 
                 // Check if any of the deleted node's layer 0 neighbors can be the new entry point
                 for &neighbor in &layer0_neighbors {
-                    if let Some(neighbor_meta) = self.graph_store.get_metadata(neighbor).await? {
+                    if let Some(neighbor_meta) = self.graph_store.get_metadata(neighbor)? {
                         if new_entry_point.is_none()
                             || neighbor_meta.max_layer
                                 > new_entry_point.as_ref().map(|(_, l)| *l).unwrap_or(0)
@@ -584,11 +582,11 @@ impl HnswIndex {
 
                 if let Some((new_ep, new_layer)) = new_entry_point {
                     self.upper_graph.set_entry_point(new_ep, new_layer);
-                    self.graph_store.put_entry_point(new_ep, new_layer).await?;
+                    self.graph_store.put_entry_point(new_ep, new_layer)?;
                 } else {
                     // No neighbors found, clear entry point
                     self.upper_graph.clear_entry_point();
-                    self.graph_store.delete_entry_point().await?;
+                    self.graph_store.delete_entry_point()?;
                 }
             }
         }
